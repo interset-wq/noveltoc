@@ -9,6 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from . import __version__
+from .bench import normalize_title, score, simulate_edits
 from .corpus import (
     assemble_novel,
     chapter_stats,
@@ -252,6 +253,34 @@ def cmd_epub_toc(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_bench(args: argparse.Namespace) -> int:
+    import json as _json
+
+    variants_dir = Path(args.corpus) / "variants"
+    report = []
+    for txt in sorted(variants_dir.glob("*.txt")):
+        golden_path = txt.with_suffix(".golden.json")
+        if not golden_path.exists():
+            print(f"skip (no golden): {txt.name}")
+            continue
+        golden = _json.loads(golden_path.read_text(encoding="utf-8"))
+        document = read_document(txt)
+        result = detect(document, DetectOptions(min_confidence=args.min_confidence))
+        parsed = [h.to_dict() for h in result.headings]
+        s = score(parsed, golden)
+        sim = simulate_edits(parsed, golden)
+        row = {"book": txt.stem, **s, **sim}
+        report.append(row)
+        print(
+            f"{txt.stem}: P={s['precision']:.3f} R={s['recall']:.3f} F1={s['f1']:.3f} "
+            f"level_err={s['level_errors']} fp={s['fp']} fn={s['fn']} "
+            f"edits={sim['edits']} rounds={sim['rounds']}"
+        )
+    if args.json:
+        print(_json.dumps(report, ensure_ascii=False, indent=2))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="noveltoc",
@@ -332,6 +361,12 @@ def build_parser() -> argparse.ArgumentParser:
     synthesize.add_argument("--pools", default="corpus/fragments")
     synthesize.add_argument("-o", "--output", default="corpus/variants")
     synthesize.set_defaults(func=cmd_synthesize)
+
+    bench = sub.add_parser("bench", help="score parsed TOCs against corpus goldens")
+    bench.add_argument("corpus", nargs="?", default="corpus")
+    bench.add_argument("--json", action="store_true", help="also print the JSON report")
+    bench.add_argument("--min-confidence", type=float, default=0.60)
+    bench.set_defaults(func=cmd_bench, depth="auto", allow_unnumbered=False, include_meta=False, profile=None)
 
     return parser
 
