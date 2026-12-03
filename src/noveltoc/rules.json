@@ -49,12 +49,12 @@
     },
     {
       "id": "volume_chapter",
-      "name": "第X卷#第Y章 爬虫拼接行",
+      "name": "第X卷#第Y章 爬虫拼接行（分隔符可省略）",
       "enable": true,
       "level": 2,
       "kind": "chapter",
-      "example": "第一卷#第一章 开端",
-      "regex": "^第\\s*(?P<vol>{num})\\s*[卷部篇集]\\s*[#＃]\\s*第\\s*(?P<num>{num})\\s*(?P<unit>[章节節回话話幕期])(?P<rest>.*)$"
+      "example": "第一卷#第一章 开端 / 第一卷第一章 开端",
+      "regex": "^第\\s*(?P<vol>{num})\\s*[卷部篇集]\\s*[#＃]?\\s*第\\s*(?P<num>{num})\\s*(?P<unit>[章节節回话話幕期])(?P<rest>.*)$"
     },
     {
       "id": "chapter",
