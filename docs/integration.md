@@ -164,5 +164,3 @@ headings = apply_index(book._book.document, entries)
 | 单线程吞吐 | ~12MB/s（3.6GB 语料约 5 分钟/核） |
 | 内存 | 与文本体积同量级，建议单本书解析后及时释放 |
 | 依赖 | 无（纯标准库） |
-
-基准明细见仓库 `temp/bench_speed.py`（noveltoc vs legado 规则引擎对比）。
