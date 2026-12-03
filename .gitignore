@@ -14,6 +14,8 @@ txt/
 .atomcode
 .ruff_cache
 .superpowers
+docs
+corpus
 fragments
 books
 variants

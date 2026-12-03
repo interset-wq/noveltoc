@@ -112,27 +112,6 @@ noveltoc convert .\book.txt -f html --depth 2
 - HTML：生成带内置样式的单文件页面。
 - EPUB：生成 EPUB 3 目录，并附带 NCX 以兼容旧阅读器。
 
-## 语料库与跑分
-
-无版权测试语料库（spec 见 `docs/superpowers/specs/2026-12-03-toc-corpus-design.md`）：
-
-```powershell
-# 1. 把公版书切分为段落碎片池（一段一行，heading 已剔除）
-noveltoc fragment --base corpus/base -o corpus/fragments
-
-# 2. 统计真实网文的章节字数结构（head/tail/中位均值）与段落长度
-noveltoc chapterstats .\某本真实网文.txt
-
-# 3. 从人工制作的 EPUB 提取 TOC 表（可再批量改写标题规避版权）
-noveltoc epub-toc .\某书.epub --seed 42
-
-# 4. 按 TOC 表组装虚拟网文，golden 目录同步派生
-noveltoc synthesize --toc corpus\toc\某书.json -o corpus/variants
-
-# 5. 跑分：P/R/F1 + 模拟编辑收敛成本
-noveltoc bench corpus --json
-```
-
 ## 开发
 
 ```powershell
@@ -145,9 +124,13 @@ uvx ruff check src tests
 ```text
 src/noveltoc/
   reader.py     编码探测与文本读取
-  detect.py     标题检测与目录构建
+  detect.py     标题检测与目录构建（规则数据 rules.json 驱动）
+  rules.py      规则加载器
+  audit.py      目录质检（章号跳变/重复/低置信度）
+  api.py        公共嵌入 API（noveltoc.parse）
   model.py      书籍/标题/目录模型
   indexfile.py  JSONL 索引与 profile 学习
+  corpus.py     压力测试虚拟书组装（fragment/synthesize/bench）
   export/       Markdown、HTML、EPUB 导出
 tests/
   test_noveltoc.py
