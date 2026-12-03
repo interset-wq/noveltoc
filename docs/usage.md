@@ -125,6 +125,7 @@ noveltoc audit txt/ txt/n --json > audit_report.json
 | `--include-meta` | 把简介、作者的话等元信息纳入目录 |
 | `--profile FILE` | 使用学习到的 profile |
 | `--wide` | 宽候选模式：宁可多收，交给人工删选 |
+| `--cover IMAGE`（EPUB） | 内嵌封面图（jpg/png/gif/webp/svg），写入 OPF cover-image |
 
 ## 编程接口
 

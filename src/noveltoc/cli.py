@@ -191,7 +191,7 @@ def cmd_convert(args: argparse.Namespace) -> int:
     elif format_name == "html":
         export_html(book, output)
     elif format_name == "epub":
-        export_epub(book, output)
+        export_epub(book, output, cover=args.cover)
     else:  # pragma: no cover - argparse restricts this
         raise ValueError(f"unsupported format: {args.format}")
     print(f"wrote {output} | format={format_name} depth={book.depth} headings={len(headings)}")
@@ -384,6 +384,9 @@ def build_parser() -> argparse.ArgumentParser:
     convert.add_argument("-f", "--format", choices=("md", "html", "epub"), required=True)
     convert.add_argument("-o", "--output")
     convert.add_argument("--index", help="use a corrected index instead of auto detection")
+    convert.add_argument(
+        "--cover", help="cover image (jpg/png/gif/webp/svg) embedded into the EPUB"
+    )
     _add_detect_arguments(convert)
     convert.set_defaults(func=cmd_convert)
 

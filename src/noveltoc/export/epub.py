@@ -26,6 +26,8 @@ p { margin: 0 0 0.75em; text-indent: 2em; }
 .title-page { text-align: center; margin-top: 30%; }
 .title-page h1 { text-align: center; font-size: 2em; }
 .title-page .author { text-indent: 0; color: #555; }
+.cover-page { text-align: center; margin: 0; }
+.cover-page img { max-width: 100%; max-height: 100vh; }
 nav ol { list-style: none; padding-left: 1.1em; }
 nav a { text-decoration: none; }
 """
@@ -55,10 +57,30 @@ def _chapter_id(index: int) -> str:
     return f"ch{index + 1:04d}"
 
 
-def export_epub(book: Book, path: str | Path) -> Path:
+_COVER_MEDIA = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".svg": "image/svg+xml",
+}
+
+
+def export_epub(book: Book, path: str | Path, cover: str | Path | None = None) -> Path:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     ensure_tree(book)
+
+    cover_file: str | None = None
+    cover_media: str | None = None
+    cover_bytes: bytes | None = None
+    if cover is not None:
+        cover_path = Path(cover)
+        cover_media = _COVER_MEDIA.get(cover_path.suffix.lower())
+        if cover_media:
+            cover_file = f"images/cover{cover_path.suffix.lower()}"
+            cover_bytes = cover_path.read_bytes()
 
     book_title = book.title or book.document.path.stem
     identifier = "urn:uuid:" + str(
@@ -84,6 +106,8 @@ def export_epub(book: Book, path: str | Path) -> Path:
         modified,
         [item[0] for item in chapter_files],
         has_front=front is not None,
+        cover_file=cover_file,
+        cover_media=cover_media,
     )
     title_page = _xhtml(
         book_title,
@@ -104,6 +128,12 @@ def export_epub(book: Book, path: str | Path) -> Path:
         archive.writestr("OEBPS/text/title.xhtml", title_page, zipfile.ZIP_DEFLATED)
         if front is not None:
             archive.writestr("OEBPS/text/front.xhtml", _front_xhtml(front), zipfile.ZIP_DEFLATED)
+        if cover_file and cover_bytes is not None:
+            archive.writestr(f"OEBPS/{cover_file}", cover_bytes, zipfile.ZIP_DEFLATED)
+            cover_page = _xhtml(
+                "封面", f'<div class="cover-page"><img src="../{cover_file}" alt="cover"/></div>'
+            )
+            archive.writestr("OEBPS/text/cover.xhtml", cover_page, zipfile.ZIP_DEFLATED)
         for filename, _title, xhtml in chapter_files:
             archive.writestr(f"OEBPS/text/{filename}", xhtml, zipfile.ZIP_DEFLATED)
 
@@ -213,6 +243,8 @@ def _opf(
     modified: str,
     chapter_filenames: list[str],
     has_front: bool = False,
+    cover_file: str | None = None,
+    cover_media: str | None = None,
 ) -> str:
     manifest = [
         '<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>',
@@ -228,7 +260,18 @@ def _opf(
         manifest.append(
             f'<item id="ch{index}" href="text/{filename}" media-type="application/xhtml+xml"/>'
         )
-    spine = ['<itemref idref="title"/>']
+    cover_meta = ""
+    if cover_file and cover_media:
+        manifest.append(
+            f'<item id="cover-image" href="{cover_file}" media-type="{cover_media}" properties="cover-image"/>'
+        )
+        manifest.append(
+            '<item id="coverpage" href="text/cover.xhtml" media-type="application/xhtml+xml"/>'
+        )
+        cover_meta = '<meta name="cover" content="cover-image"/>'
+    spine = ['<itemref idref="coverpage"/>' if cover_file else '<itemref idref="title"/>']
+    if cover_file:
+        spine.append('<itemref idref="title"/>')
     if has_front:
         spine.append('<itemref idref="front"/>')
     for index in range(1, len(chapter_filenames) + 1):
@@ -246,6 +289,7 @@ def _opf(
 <dc:language>{language}</dc:language>
 {creator}
 <meta property="dcterms:modified">{modified}</meta>
+{cover_meta}
 </metadata>
 <manifest>
 {"".join(manifest)}
