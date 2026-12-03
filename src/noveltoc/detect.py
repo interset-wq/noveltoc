@@ -1441,28 +1441,27 @@ _SEP_SPLIT_RE = re.compile(r"^={6,}\s*$")
 def _detect_separator_chapters(
     doc: Document, existing: set[int], live: int, min_separators: int = 3
 ) -> list[Candidate]:
-    """Split chapters at ``===`` separator lines for heading-less books.
+    """Split chapters at ``===`` separator lines when separators dominate.
 
-    Some novels carry no headings at all: chapters are divided by bare
-    separator lines and the title (when present) is the first short line after
-    the separator.  Only kicks in when primary detection finds almost nothing
-    (``live`` accepted candidates below threshold) but the file is full of
-    separators.
+    Some novels divide chapters with bare separator lines; the title (when
+    present) is the first short line after the separator.  Kicks in when the
+    file is full of separators and they clearly outnumber detected headings —
+    half-detected books (titled separators + bare separators) included.
     """
     separators = [
         index
         for index, line in enumerate(doc.lines)
         if _SEP_SPLIT_RE.match(line.text.strip())
     ]
-    if len(separators) < min_separators or live >= min_separators:
+    if len(separators) < min_separators or live > len(separators):
         return []
     out: list[Candidate] = []
     number = 0
     for index in separators:
-        number += 1
         line_no = index + 1
         # 分割线后第一段非空内容：短行当作标题，长行说明该章无标题
         title: str | None = None
+        title_index = index
         for offset in (1, 2):
             candidate_index = index + offset
             if candidate_index >= len(doc.lines):
@@ -1472,8 +1471,12 @@ def _detect_separator_chapters(
                 continue
             if len(text) <= 30 and not any(c in text for c in "。！？；…") and not text.isdigit():
                 title = text
+                title_index = candidate_index
                 line_no = candidate_index + 1
             break
+        if title and title_index + 1 in existing:
+            continue  # 这个标题行已经有检测结果，不重复收录
+        number += 1
         title = title or f"第{int_to_cn(number)}章"
         out.append(
             _candidate(line_no, doc.lines[line_no - 1].text, title, title, 2, 0.85,
@@ -1510,7 +1513,7 @@ def detect(
     candidates.extend(
         _detect_separator_chapters(
             document,
-            {candidate.line_no for candidate in candidates},
+            {candidate.line_no for candidate in candidates if candidate.score > 0},
             live=sum(1 for candidate in candidates if candidate.score > 0),
         )
     )
