@@ -21,7 +21,7 @@ from .corpus import (
 )
 from .detect import DetectionResult, DetectOptions, detect, suggest_labels
 from .export import export_epub, export_html, export_markdown
-from .indexfile import apply_index, learn_profile, load_index, write_index
+from .indexfile import IndexEntry, apply_index, learn_profile, load_index, write_index
 from .model import Book
 from .profile import load_profile, save_profile
 from .reader import read_document
@@ -53,6 +53,28 @@ def _book_from_detection(document, result: DetectionResult) -> Book:
 
 def cmd_extract(args: argparse.Namespace) -> int:
     document = read_document(args.book)
+    output = Path(args.output) if args.output else document.path.with_suffix(".toc.jsonl")
+    if args.index:
+        # 编辑→重解析闭环：人工编辑后的 jsonl 即最终目录。重新读取书籍正文
+        # 应用编辑（可修正 title/level、增删行），并归一化回写。
+        entries = load_index(args.index)
+        headings = apply_index(document, entries, depth=_depth_value(args.depth))
+        lines = ["# noveltoc index v1 (applied)"]
+        for heading in headings:
+            entry = IndexEntry(
+                heading.line_no, heading.title, heading.level, heading.confidence,
+                heading.kind, heading.reason, heading.source,
+            )
+            lines.append(json.dumps(entry.to_dict(), ensure_ascii=False))
+        output.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        book = Book(document=document, headings=headings)
+        book.build_tree()
+        stats = book.to_dict()
+        print(
+            f"applied {args.index} -> {output} | depth={book.depth} "
+            f"volumes={stats['volumes']} chapters={stats['chapters']}"
+        )
+        return 0
     options = _detect_options(args)
     result = detect(document, options)
     wide = args.wide
@@ -328,6 +350,10 @@ def build_parser() -> argparse.ArgumentParser:
     extract.add_argument("book")
     extract.add_argument("-o", "--output")
     extract.add_argument("--no-rejected", action="store_true", help="omit commented candidates")
+    extract.add_argument(
+        "--index",
+        help="re-parse using a human-edited index: apply it as the final TOC and rewrite the jsonl",
+    )
     extract.add_argument("--json", action="store_true", help="also print the TOC JSON")
     _add_detect_arguments(extract)
     extract.add_argument(
