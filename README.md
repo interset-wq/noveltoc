@@ -2,6 +2,8 @@
 
 从中文网文 txt 中提取章节目录，并导出为 Markdown、HTML 或 EPUB。项目只使用 Python 标准库，不依赖第三方解析库。
 
+📖 **文档**：[使用指南](docs/usage.md) · [项目集成](docs/integration.md)
+
 ## 特性
 
 - 自动探测编码：UTF-8、GB18030、Big5、UTF-16。
