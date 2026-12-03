@@ -252,5 +252,60 @@ class EpubTocTests(unittest.TestCase):
         self.assertEqual([c["level"] for c in toc["chapters"]], [2, 2])
 
 
+    def test_latin_wrapped_paragraphs_keep_spaces(self):
+        text = (
+            "Chapter 1\n"
+            "the quick\n"
+            "brown fox jumps.\n"
+            "\n"
+            "Next paragraph.\n"
+        )
+        frags = paragraph_fragments(text)
+        self.assertEqual(frags[0]["text"], "the quick brown fox jumps.\n")
+
+
+    def test_ncx_without_navmap_no_crash(self):
+        import io
+        import zipfile
+
+        ncx = """<?xml version="1.0" encoding="utf-8"?>
+<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
+  <head/><docTitle><text>坏书</text></docTitle></ncx>
+"""
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("toc.ncx", ncx)
+        buf.seek(0)
+        toc = epub_toc(buf)
+        self.assertEqual(toc["chapters"], [])
+
+
+    def test_meta_mode_generates_chapters(self):
+        toc = {
+            "title": "元书",
+            "seed": 7,
+            "chapters": 4,
+            "chapter": {"mean": 300, "min": 100, "max": 600},
+            "toc_titles": ["第一章 甲", "第二章 乙", "第三章 丙", "第四章 丁"],
+        }
+        pool = [{"no": 0, "text": "甲池段落一。"}, {"no": 1, "text": "甲池段落二。"}]
+        text, golden = assemble_novel(toc, [pool])
+        self.assertEqual(len(golden["headings"]), 4)
+        self.assertEqual(golden["headings"][0]["line"], 2)
+        # 确定性
+        self.assertEqual(text, assemble_novel(toc, [pool])[0])
+        # 每章至少有一个段落正文
+        self.assertGreater(len(text.splitlines()), 8)
+
+    def test_meta_mode_volume_every(self):
+        toc = {"title": "卷书", "seed": 3, "chapters": 5, "volume_every": 2,
+               "chapter": {"mean": 300, "min": 100, "max": 600}}
+        pool = [{"no": 0, "text": "甲池段落一。"}, {"no": 1, "text": "甲池段落二。"}]
+        _, golden = assemble_novel(toc, [pool])
+        levels = [(h["title"], h["level"]) for h in golden["headings"]]
+        self.assertIn(("第一卷", 1), levels)
+        self.assertIn(("第二卷", 1), levels)
+
+
 if __name__ == "__main__":
     unittest.main()

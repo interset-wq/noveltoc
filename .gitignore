@@ -11,3 +11,9 @@ temp/
 out/
 txt/
 *.epub
+.atomcode
+.ruff_cache
+.superpowers
+fragments
+books
+variants

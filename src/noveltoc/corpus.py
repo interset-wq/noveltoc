@@ -9,6 +9,8 @@ import zipfile
 from pathlib import Path
 from xml.etree import ElementTree
 
+from .detect import int_to_cn
+
 CORPUS_DIR = Path("corpus")
 
 # 疑似标题行：用于把 heading 从碎片池中剔除（宽松匹配，宁可多剔）
@@ -38,7 +40,15 @@ def paragraph_fragments(
         if not buf:
             return
         joined = "".join(buf).replace("\r", "").rstrip("\n")
-        joined = "".join(joined.split()) if len(buf) > 1 else joined.rstrip()
+        if len(buf) > 1:
+            # CJK 硬换行直接拼接；含拉丁字母的文本需保留单词间空格
+            if re.search(r"[A-Za-z]", joined):
+                joined = " ".join(joined.split())
+            else:
+                joined = "".join(joined.split())
+        else:
+            joined = joined.rstrip()
+        joined = joined.strip()  # 去除段落首尾空白
         if joined:
             fragments.append(
                 {"no": len(fragments), "line": start_line, "text": joined + "\n"}
@@ -91,23 +101,54 @@ def epub_toc(epub_path: str | Path | zipfile.ZipFile, seed: int = 0) -> dict:
     """
     if isinstance(epub_path, zipfile.ZipFile):
         zf = epub_path
+        zf_needs_close = False
     else:
         zf = zipfile.ZipFile(epub_path)
+        zf_needs_close = True
+        zf_needs_close = True
 
     def read(name: str) -> str:
         return zf.read(name).decode("utf-8-sig")
 
+    def find_epub_doc(predicate) -> str | None:
+        """Resolve an archive member via container.xml → OPF manifest."""
+        try:
+            container = ElementTree.fromstring(
+                zf.read("META-INF/container.xml").decode("utf-8-sig")
+            )
+        except (KeyError, ElementTree.ParseError):
+            return None
+        cns = {"c": "urn:oasis:names:tc:opendocument:xmlns:container:1.0"}
+        for rootfile in container.findall(".//c:rootfile", cns):
+            opf_path = rootfile.get("full-path")
+            if not opf_path:
+                continue
+            try:
+                opf = ElementTree.fromstring(read(opf_path))
+            except (KeyError, ElementTree.ParseError):
+                continue
+            manifest_dir = opf_path.rsplit("/", 1)[0] if "/" in opf_path else ""
+            for item in opf.iter():
+                if item.tag.endswith("}item") or item.tag == "item":
+                    props = item.get("properties") or ""
+                    if predicate(props, item.get("href") or ""):
+                        href = item.get("href")
+                        if href:
+                            return f"{manifest_dir}/{href}" if manifest_dir else href
+        return None
+
+    def _as_nav(props: str, href: str) -> bool:
+        return "nav" in props.split()
+
     ncx_name = next(
         (n for n in zf.namelist() if n.lower().endswith("toc.ncx")), None
     )
-    nav_name = next(
-        (
-            n
-            for n in zf.namelist()
-            if n.lower().endswith(".xhtml") or n.lower().endswith(".html")
-        ),
-        None,
-    )
+    if ncx_name is None:
+        # EPUB3：通过 container.xml/OPF 定位 nav 文档，绝不取任意 xhtml
+        ncx_name = find_epub_doc(_as_nav)
+        nav_style = True
+    else:
+        nav_style = False
     chapters: list[dict] = []
     title = ""
     if ncx_name:
@@ -115,30 +156,31 @@ def epub_toc(epub_path: str | Path | zipfile.ZipFile, seed: int = 0) -> dict:
         ns = {"n": "http://www.daisy.org/z3986/2005/ncx/"}
         title = "".join(root.findtext(".//n:docTitle/n:text", namespaces=ns) or "")
         nav_map = root.find("n:navMap", ns)
+        if nav_map is not None:
+            def walk(point, depth):
+                label = point.find("n:navLabel/n:text", ns)
+                text = (label.text or "").strip() if label is not None else ""
+                if text:
+                    chapters.append({"title": text, "level": depth})
+                for child in point.findall("n:navPoint", ns):
+                    walk(child, depth + 1)
 
-        def walk(point, depth):
-            label = point.find("n:navLabel/n:text", ns)
-            text = (label.text or "").strip() if label is not None else ""
-            if text:
-                chapters.append({"title": text, "level": depth})
-            for child in point.findall("n:navPoint", ns):
-                walk(child, depth + 1)
-
-        for nav_point in nav_map.findall("n:navPoint", ns):
-            walk(nav_point, 1)
-        # 扁平 NCX（全部同级）：按标题标签定级（卷/部/篇 → 1，其余 → 2）
-        if chapters and all(c["level"] == 1 for c in chapters):
-            for c in chapters:
-                c["level"] = 1 if re.search(r"[卷部篇]\s*$", c["title"]) else 2
-    elif nav_name:
-        root = ElementTree.fromstring(read(nav_name))
-        xhtml = "http://www.w3.org/1999/xhtml"
-        for li in root.iter(f"{{{xhtml}}}li"):
-            a = li.find(f"{{{xhtml}}}a")
-            if a is not None and (a.text or "").strip():
-                depth = 1
-                parent = li.getparent() if hasattr(li, "getparent") else None
-                chapters.append({"title": (a.text or "").strip(), "level": depth})
+            for nav_point in nav_map.findall("n:navPoint", ns):
+                walk(nav_point, 1)
+            # 扁平 NCX（全部同级）：按标题标签定级（卷/部/篇 → 1，其余 → 2）
+            if chapters and all(c["level"] == 1 for c in chapters):
+                for c in chapters:
+                    c["level"] = 1 if re.search(r"[卷部篇]\s*$", c["title"]) else 2
+        elif nav_style:
+            nav_name = ncx_name
+            root = ElementTree.fromstring(read(nav_name))
+            xhtml = "http://www.w3.org/1999/xhtml"
+            for li in root.iter(f"{{{xhtml}}}li"):
+                a = li.find(f"{{{xhtml}}}a")
+                if a is not None and (a.text or "").strip():
+                    chapters.append({"title": (a.text or "").strip(), "level": 2})
+    if zf_needs_close:
+        zf.close()
     return {
         "title": title,
         "seed": seed,
@@ -147,33 +189,75 @@ def epub_toc(epub_path: str | Path | zipfile.ZipFile, seed: int = 0) -> dict:
 
 
 def assemble_novel(toc: dict, pools: list[list[dict]]) -> tuple[str, dict]:
-    """Assemble a virtual novel from fragment pools.
+    """Assemble a virtual novel from a meta spec + fragment pools.
 
-    *toc* is the novel's TOC table: ``{"title", "seed", "chapters":
-    [{"title", "level", "frags"}]}``.  Chapters consume fragments sequentially
-    from the concatenated pools (wrapping around); body text never contains
-    headings because the pool was built heading-free.  Returns
-    ``(novel_text, golden)`` where golden carries 1-based heading line numbers
-    directly derived from the table.  Deterministic for a given toc.
+    One JSON = one book.  Two modes for the chapter plan:
+
+    * ``toc["chapters"]`` is a **list** — an explicit TOC table (e.g. from a
+      hand-made EPUB): each entry ``{"title", "level", "frags"}`` consumes
+      that many fragments verbatim.
+    * ``toc["chapters"]`` is an **int** — generated mode: the chapter count;
+      per-chapter sizes are sampled around ``toc["chapter"]`` (``mean``/
+      ``min``/``max``), optionally scaled so the body reaches
+      ``toc["total_chars"]``.  Titles come from ``toc["toc_titles"]`` when
+      provided, else ``第{n}章``; ``toc["volume_every"]`` inserts a level-1
+      volume heading every N chapters.
+
+    Returns ``(novel_text, golden)``; deterministic for a given spec.
     """
     rng = random.Random(toc.get("seed", 0))
     pool = [frag for p in pools for frag in p]
     if not pool:
         raise ValueError("fragment pool is empty")
     cursor = 0
+    spec = toc.get("chapters")
+    plan: list[tuple[str, int, int, float]] = []  # (title, level, frags, char_target)
+
+    if isinstance(spec, list):
+        for ch in spec:
+            plan.append((ch["title"], int(ch.get("level", 2)), int(ch.get("frags", 1)), 0.0))
+    else:
+        count = int(spec)
+        stats = toc.get("chapter", {})
+        mean = float(stats.get("mean", 2_500))
+        lo = float(stats.get("min", 300))
+        hi = float(stats.get("max", 12_000))
+        sizes = [min(max(rng.gauss(mean, mean * 0.2), lo), hi) for _ in range(count)]
+        total_chars = toc.get("total_chars")
+        if total_chars:
+            scale = float(total_chars) / sum(sizes)
+            sizes = [min(max(s * scale, lo), hi) for s in sizes]
+        titles = toc.get("toc_titles") or []
+        volume_every = int(toc.get("volume_every", 0))
+        volume_no = 0
+        for i in range(count):
+            if volume_every and i and i % volume_every == 0:
+                volume_no += 1
+                plan.append((f"第{int_to_cn(volume_no)}卷", 1, 0, 0.0))
+            title = titles[i] if i < len(titles) else f"第{i + 1}章"
+            plan.append((title, 2, 0, sizes[i]))
+
     lines: list[str] = [str(toc["title"])]
     headings: list[dict] = []
     every = toc.get("ads", {}).get("every", 0)
-    for index, ch in enumerate(toc["chapters"], 1):
-        lines.append(ch["title"])
-        headings.append(
-            {"line": len(lines), "title": ch["title"], "level": int(ch.get("level", 2))}
-        )
-        for _ in range(int(ch.get("frags", 1))):
-            frag = pool[cursor % len(pool)]
-            cursor += 1
-            lines.append(frag["text"].rstrip("\n"))
-        if every and index % every == 0:
+    chapter_no = 0
+    for title, level, frags, char_target in plan:
+        lines.append(title)
+        headings.append({"line": len(lines), "title": title, "level": level})
+        if char_target > 0:
+            filled = 0
+            while filled < char_target:
+                frag = pool[cursor % len(pool)]
+                cursor += 1
+                lines.append(frag["text"].rstrip("\n"))
+                filled += len(frag["text"])
+        else:
+            for _ in range(frags):
+                frag = pool[cursor % len(pool)]
+                cursor += 1
+                lines.append(frag["text"].rstrip("\n"))
+        chapter_no += 1
+        if every and chapter_no % every == 0:
             lines.extend(sample_ads(rng, 1))
         lines.append("")
     text = "\n".join(lines).rstrip("\n") + "\n"

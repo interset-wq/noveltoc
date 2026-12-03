@@ -219,14 +219,21 @@ def cmd_synthesize(args: argparse.Namespace) -> int:
     pool_dir = Path(args.pools)
     pool_files = toc.get("pools") or [p.name for p in sorted(pool_dir.glob("*.jsonl"))]
     pools = [load_fragments(pool_dir / name) for name in pool_files]
-    text, golden = assemble_novel(toc, pools)
     out_dir = Path(args.output)
     out_dir.mkdir(parents=True, exist_ok=True)
-    out_txt = out_dir / f"{toc['title']}.txt"
+    # 书名统一为 vn_x：优先显式 name 参数，其次元信息里的 name，最后自动编号
+    name = args.name or toc.get("name")
+    if not name:
+        existing = [p.stem for p in out_dir.glob("vn_*.txt")]
+        indexes = [int(s.split("_")[1]) for s in existing if s.split("_")[1].isdigit()]
+        name = f"vn_{max(indexes) + 1 if indexes else 1}"
+    toc["title"] = name
+    text, golden = assemble_novel(toc, pools)
+    out_txt = out_dir / f"{name}.txt"
     out_txt.write_text(text, encoding="utf-8")
-    golden_path = out_dir / f"{toc['title']}.golden.json"
+    golden_path = out_dir / f"{name}.golden.json"
     golden_path.write_text(
-        _json.dumps({"book": toc["title"], "headings": golden["headings"]}, ensure_ascii=False, indent=2) + "\n",
+        _json.dumps({"book": name, "headings": golden["headings"]}, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
     print(f"{out_txt} | chapters={len(golden['headings'])} golden={golden_path}")
@@ -360,6 +367,7 @@ def build_parser() -> argparse.ArgumentParser:
     synthesize.add_argument("--toc", required=True, help="TOC table JSON (corpus/toc/*.json)")
     synthesize.add_argument("--pools", default="corpus/fragments")
     synthesize.add_argument("-o", "--output", default="corpus/variants")
+    synthesize.add_argument("--name", help="book name (default: vn_x auto-numbered)")
     synthesize.set_defaults(func=cmd_synthesize)
 
     bench = sub.add_parser("bench", help="score parsed TOCs against corpus goldens")
