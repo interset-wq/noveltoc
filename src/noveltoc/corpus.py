@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 import random
 import re
+import zipfile
 from pathlib import Path
+from xml.etree import ElementTree
 
 CORPUS_DIR = Path("corpus")
 
@@ -78,6 +80,104 @@ def sample_ads(rng: random.Random, n: int) -> list[str]:
         tpl = rng.choice(_AD_TEMPLATES)
         out.append(tpl.format(site=rng.choice(_AD_SITES), url=rng.choice(_AD_URLS)))
     return out
+
+
+def epub_toc(epub_path: str | Path | zipfile.ZipFile, seed: int = 0) -> dict:
+    """Extract a TOC table from a human-made EPUB (toc.ncx or nav.xhtml).
+
+    Local EPUBs are almost always hand-made, so their TOC is a high-quality
+    starting point for a virtual novel's TOC table.  Titles can be rewritten
+    afterwards to strip any copyrighted wording.
+    """
+    if isinstance(epub_path, zipfile.ZipFile):
+        zf = epub_path
+    else:
+        zf = zipfile.ZipFile(epub_path)
+
+    def read(name: str) -> str:
+        return zf.read(name).decode("utf-8-sig")
+
+    ncx_name = next(
+        (n for n in zf.namelist() if n.lower().endswith("toc.ncx")), None
+    )
+    nav_name = next(
+        (
+            n
+            for n in zf.namelist()
+            if n.lower().endswith(".xhtml") or n.lower().endswith(".html")
+        ),
+        None,
+    )
+    chapters: list[dict] = []
+    title = ""
+    if ncx_name:
+        root = ElementTree.fromstring(read(ncx_name))
+        ns = {"n": "http://www.daisy.org/z3986/2005/ncx/"}
+        title = "".join(root.findtext(".//n:docTitle/n:text", namespaces=ns) or "")
+        nav_map = root.find("n:navMap", ns)
+
+        def walk(point, depth):
+            label = point.find("n:navLabel/n:text", ns)
+            text = (label.text or "").strip() if label is not None else ""
+            if text:
+                chapters.append({"title": text, "level": depth})
+            for child in point.findall("n:navPoint", ns):
+                walk(child, depth + 1)
+
+        for nav_point in nav_map.findall("n:navPoint", ns):
+            walk(nav_point, 1)
+        # 扁平 NCX（全部同级）：按标题标签定级（卷/部/篇 → 1，其余 → 2）
+        if chapters and all(c["level"] == 1 for c in chapters):
+            for c in chapters:
+                c["level"] = 1 if re.search(r"[卷部篇]\s*$", c["title"]) else 2
+    elif nav_name:
+        root = ElementTree.fromstring(read(nav_name))
+        xhtml = "http://www.w3.org/1999/xhtml"
+        for li in root.iter(f"{{{xhtml}}}li"):
+            a = li.find(f"{{{xhtml}}}a")
+            if a is not None and (a.text or "").strip():
+                depth = 1
+                parent = li.getparent() if hasattr(li, "getparent") else None
+                chapters.append({"title": (a.text or "").strip(), "level": depth})
+    return {
+        "title": title,
+        "seed": seed,
+        "chapters": chapters,
+    }
+
+
+def assemble_novel(toc: dict, pools: list[list[dict]]) -> tuple[str, dict]:
+    """Assemble a virtual novel from fragment pools.
+
+    *toc* is the novel's TOC table: ``{"title", "seed", "chapters":
+    [{"title", "level", "frags"}]}``.  Chapters consume fragments sequentially
+    from the concatenated pools (wrapping around); body text never contains
+    headings because the pool was built heading-free.  Returns
+    ``(novel_text, golden)`` where golden carries 1-based heading line numbers
+    directly derived from the table.  Deterministic for a given toc.
+    """
+    rng = random.Random(toc.get("seed", 0))
+    pool = [frag for p in pools for frag in p]
+    if not pool:
+        raise ValueError("fragment pool is empty")
+    cursor = 0
+    lines: list[str] = [str(toc["title"])]
+    headings: list[dict] = []
+    every = toc.get("ads", {}).get("every", 0)
+    for index, ch in enumerate(toc["chapters"], 1):
+        lines.append(ch["title"])
+        headings.append(
+            {"line": len(lines), "title": ch["title"], "level": int(ch.get("level", 2))}
+        )
+        for _ in range(int(ch.get("frags", 1))):
+            frag = pool[cursor % len(pool)]
+            cursor += 1
+            lines.append(frag["text"].rstrip("\n"))
+        if every and index % every == 0:
+            lines.extend(sample_ads(rng, 1))
+        lines.append("")
+    text = "\n".join(lines).rstrip("\n") + "\n"
+    return text, {"title": toc["title"], "headings": headings}
 
 
 def save_fragments(fragments: list[dict], path: str | Path) -> Path:

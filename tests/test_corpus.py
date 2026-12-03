@@ -3,7 +3,14 @@ from __future__ import annotations
 import random
 import unittest
 
-from noveltoc.corpus import chapter_stats, paragraph_fragments, sample_ads, strip_gutenberg_license
+from noveltoc.corpus import (
+    assemble_novel,
+    chapter_stats,
+    epub_toc,
+    paragraph_fragments,
+    sample_ads,
+    strip_gutenberg_license,
+)
 from noveltoc.detect import DetectOptions, detect
 from noveltoc.reader import read_document
 
@@ -143,6 +150,106 @@ class AdTests(unittest.TestCase):
         self.assertEqual(len(frags), 2)
         self.assertEqual(frags[0]["text"], "硬换行段落的第一行，硬换行段落的第二行。\n")
         self.assertEqual(frags[1]["text"], "第二段独占一行。\n")
+
+
+class AssembleTests(unittest.TestCase):
+    POOL = [
+        {"no": 0, "text": "甲池段落一。\n"},
+        {"no": 1, "text": "甲池段落二。\n"},
+        {"no": 2, "text": "甲池段落三。\n"},
+    ]
+
+    def TOC(self):
+        return {
+            "title": "虚拟书",
+            "seed": 42,
+            "chapters": [
+                {"title": "第一章 开端", "level": 2},
+                {"title": "第二章 转折", "level": 2},
+            ],
+        }
+
+    def test_assemble_titles_and_golden(self):
+        text, golden = assemble_novel(self.TOC(), [self.POOL])
+        lines = text.splitlines()
+        self.assertEqual(lines[0], "虚拟书")
+        self.assertIn("第一章 开端", text)
+        self.assertIn("第二章 转折", text)
+        self.assertEqual(len(golden["headings"]), 2)
+        self.assertEqual(golden["headings"][0]["line"], 2)
+        self.assertEqual(golden["headings"][0]["title"], "第一章 开端")
+        # 每章一个碎片：第二章标题行在第一章正文之后
+        self.assertLess(golden["headings"][0]["line"], golden["headings"][1]["line"])
+
+    def test_assemble_reproducible(self):
+        self.assertEqual(
+            assemble_novel(self.TOC(), [self.POOL]),
+            assemble_novel(self.TOC(), [self.POOL]),
+        )
+
+    def test_ads_injected_but_not_in_golden(self):
+        toc = self.TOC()
+        toc["ads"] = {"every": 1}
+        text, golden = assemble_novel(toc, [self.POOL])
+        self.assertTrue(any("整理" in l or "http" in l or "【" in l for l in text.splitlines()))
+        self.assertEqual(len(golden["headings"]), 2)
+
+    def test_volume_level(self):
+        toc = self.TOC()
+        toc["chapters"] = [
+            {"title": "第一卷", "level": 1},
+            {"title": "第一章 开端", "level": 2},
+        ]
+        text, golden = assemble_novel(toc, [self.POOL])
+        self.assertEqual(golden["headings"][0]["level"], 1)
+
+
+class EpubTocTests(unittest.TestCase):
+    def test_extract_ncx_toc(self):
+        import io
+        import zipfile
+
+        ncx = """<?xml version="1.0" encoding="utf-8"?>
+<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
+  <head/><docTitle><text>测试之书</text></docTitle><navMap>
+    <navPoint id="n1" playOrder="1"><navLabel><text>第一卷</text></navLabel>
+      <content src="s1.xhtml"/>
+      <navPoint id="n2" playOrder="2"><navLabel><text>第一章 开端</text></navLabel>
+        <content src="s2.xhtml"/></navPoint>
+      <navPoint id="n3" playOrder="3"><navLabel><text>第二章 转折</text></navLabel>
+        <content src="s3.xhtml"/></navPoint>
+    </navPoint>
+  </navMap></ncx>
+"""
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("OEBPS/toc.ncx", ncx)
+        buf.seek(0)
+        toc = epub_toc(buf)
+        self.assertEqual(toc["title"], "测试之书")
+        self.assertEqual(
+            [(c["title"], c["level"]) for c in toc["chapters"]],
+            [("第一卷", 1), ("第一章 开端", 2), ("第二章 转折", 2)],
+        )
+
+
+    def test_flat_ncx_levels_by_label(self):
+        import io
+        import zipfile
+
+        ncx = """<?xml version="1.0" encoding="utf-8"?>
+<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
+  <head/><docTitle><text>扁平书</text></docTitle><navMap>
+    <navPoint id="a"><navLabel><text>第一章 甲</text></navLabel><content src="a.xhtml"/></navPoint>
+    <navPoint id="b"><navLabel><text>第二章 乙</text></navLabel><content src="b.xhtml"/></navPoint>
+  </navMap></ncx>
+"""
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("toc.ncx", ncx)
+        buf.seek(0)
+        toc = epub_toc(buf)
+        self.assertEqual([c["level"] for c in toc["chapters"]], [2, 2])
 
 
 if __name__ == "__main__":

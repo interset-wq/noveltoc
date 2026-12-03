@@ -9,7 +9,14 @@ from dataclasses import replace
 from pathlib import Path
 
 from . import __version__
-from .corpus import chapter_stats, load_fragments, paragraph_fragments, save_fragments
+from .corpus import (
+    assemble_novel,
+    chapter_stats,
+    epub_toc,
+    load_fragments,
+    paragraph_fragments,
+    save_fragments,
+)
 from .detect import DetectionResult, DetectOptions, detect, suggest_labels
 from .export import export_epub, export_html, export_markdown
 from .indexfile import apply_index, learn_profile, load_index, write_index
@@ -204,6 +211,47 @@ def cmd_chapterstats(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_synthesize(args: argparse.Namespace) -> int:
+    import json as _json
+
+    toc = _json.loads(Path(args.toc).read_text(encoding="utf-8"))
+    pool_dir = Path(args.pools)
+    pool_files = toc.get("pools") or [p.name for p in sorted(pool_dir.glob("*.jsonl"))]
+    pools = [load_fragments(pool_dir / name) for name in pool_files]
+    text, golden = assemble_novel(toc, pools)
+    out_dir = Path(args.output)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_txt = out_dir / f"{toc['title']}.txt"
+    out_txt.write_text(text, encoding="utf-8")
+    golden_path = out_dir / f"{toc['title']}.golden.json"
+    golden_path.write_text(
+        _json.dumps({"book": toc["title"], "headings": golden["headings"]}, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    print(f"{out_txt} | chapters={len(golden['headings'])} golden={golden_path}")
+    return 0
+
+
+def cmd_epub_toc(args: argparse.Namespace) -> int:
+    import json as _json
+
+    toc = epub_toc(args.epub, seed=args.seed)
+    if not toc["chapters"]:
+        print("noveltoc: no TOC entries found in EPUB", file=sys.stderr)
+        return 2
+    out = (
+        Path(args.output)
+        if args.output
+        else Path("corpus/toc") / f"{toc['title'] or Path(args.epub).stem}.json"
+    )
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(
+        _json.dumps(toc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    print(f"{out} | chapters={len(toc['chapters'])}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="noveltoc",
@@ -272,6 +320,18 @@ def build_parser() -> argparse.ArgumentParser:
     stats.add_argument("book")
     stats.add_argument("--min-confidence", type=float, default=0.60)
     stats.set_defaults(func=cmd_chapterstats, depth="auto", allow_unnumbered=False, include_meta=False, profile=None)
+
+    epub_toc_cmd = sub.add_parser("epub-toc", help="extract a TOC table from a hand-made EPUB")
+    epub_toc_cmd.add_argument("epub")
+    epub_toc_cmd.add_argument("-o", "--output", help="output TOC table JSON (default: corpus/toc/<书名>.json)")
+    epub_toc_cmd.add_argument("--seed", type=int, default=0, help="seed recorded into the TOC table")
+    epub_toc_cmd.set_defaults(func=cmd_epub_toc)
+
+    synthesize = sub.add_parser("synthesize", help="assemble a virtual novel from its TOC table")
+    synthesize.add_argument("--toc", required=True, help="TOC table JSON (corpus/toc/*.json)")
+    synthesize.add_argument("--pools", default="corpus/fragments")
+    synthesize.add_argument("-o", "--output", default="corpus/variants")
+    synthesize.set_defaults(func=cmd_synthesize)
 
     return parser
 
