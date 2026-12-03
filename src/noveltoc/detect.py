@@ -9,50 +9,41 @@ from dataclasses import dataclass, field
 from .model import Heading
 from .profile import Profile
 from .reader import Document
+from .rules import load_rules, num_class
 
-_NUM_CHARS = "0-9０-９零〇○一二三四五六七八九十百千万两壹贰叁肆伍陆柒捌玖拾佰仟萬億"
+# 标签形态（第X章/卷X/1、标题……）全部来自 rules.json——一份可审计、可编辑的
+# 规则数据（借鉴 legado txtTocRule）：一条规则一种形态，enable 控制是否参与匹配。
+_NUM_CHARS = num_class()
 _NUM = rf"[{_NUM_CHARS}]+"
 
-_VOL_TAG_RE = re.compile(r"^\[(?:卷名|卷|volume)\]\s*(?P<title>.+)$", re.IGNORECASE)
-_VOL_RE = re.compile(
-    rf"^第\s*(?P<num>{_NUM})\s*(?P<unit>[卷部篇集])"
-    r"(?:(?P<sep>\s+|[:：、.．\-—]+)\s*(?P<title>.*))?$"
-)
-_VOL_PLAIN_RE = re.compile(
-    rf"^卷\s*(?P<num>{_NUM})(?:(?P<sep>\s+|[:：、.．\-—]+)\s*(?P<title>.*))?$"
-)
-_VOL_UP_RE = re.compile(r"^(?P<dir>[上中下])(?P<unit>[卷部篇])(?P<rest>.*)$")
+_RULES = load_rules()
+_NEVER_MATCH = re.compile(r"(?!x)x")
 
-# 【第一卷】 / 【第二卷  会长线】 / 【第2.5卷 番外篇】
-_BRACKET_VOL_RE = re.compile(
-    rf"^【\s*(?P<inner>第?\s*(?P<num>{_NUM}(?:[.．]\d)?)\s*[卷部篇集][^】]{{0,20}})】$"
-)
 
-_CHAP_RE = re.compile(
-    rf"^第\s*(?P<num>{_NUM})\s*(?P<unit>[章节節回话話幕期])(?P<rest>.*)$"
-)
-_VOL_CHAP_RE = re.compile(
-    rf"^第\s*(?P<vol>{_NUM})\s*[卷部篇集]\s*[#＃]\s*"
-    rf"第\s*(?P<num>{_NUM})\s*(?P<unit>[章节節回话話幕期])(?P<rest>.*)$"
-)
-_PREFIX_CHAP_RE = re.compile(
-    rf"^(?P<prefix>[^，。！？；]{{1,30}})[：:]\s*"
-    rf"第\s*(?P<num>{_NUM})\s*(?P<unit>[章节節回话話幕期])(?P<rest>.*)$"
-)
+def _rule_pattern(rule_id: str) -> re.Pattern[str]:
+    """Compiled pattern of a rule; disabled rules compile to never-match."""
+    rule = _RULES[rule_id]
+    return rule.pattern if rule.enable else _NEVER_MATCH
+
+
+_VOL_TAG_RE = _rule_pattern("volume_tag")
+_VOL_RE = _rule_pattern("volume")
+_VOL_PLAIN_RE = _rule_pattern("volume_plain")
+_VOL_UP_RE = _rule_pattern("volume_up")
+_BRACKET_VOL_RE = _rule_pattern("bracket_volume")
+_VOL_CHAP_RE = _rule_pattern("volume_chapter")
+_CHAP_RE = _rule_pattern("chapter")
+_PREFIX_CHAP_RE = _rule_pattern("prefixed_chapter")
+_NUMERIC_RE = _rule_pattern("numeric")
+_CN_LIST_RE = _rule_pattern("cn_list")
+_SPECIAL_RE = _rule_pattern("special")
+_NOISY_CHAP_RE = _rule_pattern("noisy_chapter")
+_CHAP_NO_UNIT_RE = _rule_pattern("chapter_no_unit")
+_BURIED_CHAP_RE = _rule_pattern("buried_chapter")
 
 # 抓取工具会在行首留下结构标记：「[WEB] 第一期 标题」「[VOLUME] 第一卷 …」「[IMAGE] 001.jpg」
 _COLLECT_TAG_RE = re.compile(
     r"^\[\s*(?P<tag>WEB|IMAGE|IMG|PIC|AUTHOR|INTRO|TITLE|CONTENT)\s*\]\s*", re.IGNORECASE
-)
-_NUMERIC_RE = re.compile(
-    r"^(?P<num>[0-9０-９]{1,4})\s*(?P<sep>[、.．:：~～]|\s+)\s*(?P<title>.*)$"
-)
-_CN_LIST_RE = re.compile(
-    r"^(?P<num>[一二三四五六七八九十百千]{1,6})\s*[、.．]\s*(?P<title>.*)$"
-)
-_SPECIAL_RE = re.compile(
-    r"^(?P<label>序章|序言|序幕|楔子|引子|引言|前言|尾声|终章|终篇|大结局|"
-    r"番外篇|番外|外传|后记|完本感言|上架感言|作者的话)(?P<rest>.*)$"
 )
 
 _SEPARATOR_RE = re.compile(r"^[=\-_*~#☆★◆◇■□●○·.\s]{6,}$")
@@ -215,10 +206,7 @@ def _strip_junk_prefix(text: str) -> str:
     return remainder or text
 
 # 章号被水印搅乱：「第二百三yi另（七）捌泗企是邬流十章 标题」，或干脆丢了「第」
-_NOISY_CHAP_RE = re.compile(
-    r"^第?(?P<head>[^\s]{1,28}(?:\s[^\s]{1,28}){0,2})"
-    r"(?P<unit>[章节節幕期])[\s:：、.]+(?P<rest>\S.{0,38})$"
-)
+# （形态定义见 rules.json: noisy_chapter / chapter_no_unit / buried_chapter）
 
 # 作者自创的编号样式太多，不可能穷举：「Day.1 神秘压感笔」「Ep12 标题」「幕三 转场」
 # 「#7 起点」「第一幕 开场」…… 这里只描述"一个短前缀 + 一个数字 + 一段短标题"的
@@ -288,13 +276,8 @@ def _label_parts(text: str) -> tuple[str, int, str] | None:
         return None
     return stem, number, rest
 
-# 章号丢了单位：「第286 爱丽和真理奈」，数字后面直接跟标题
-_CHAP_NO_UNIT_RE = re.compile(
-    rf"^第\s*(?P<num>{_NUM})\s+(?P<title>[^0-9０-９\s][^\s]{{0,23}})$"
-)
-
 # 卷号前缀之后被水印挤到行中的章号（「第一卷 : 某某网 第九十一章 标题」）
-_BURIED_CHAP_RE = re.compile(r"第(?P<num>[0-9〇零一二三四五六七八九十百千万两]+)[章节節]")
+# （形态定义见 rules.json: buried_chapter）
 
 
 def _looks_like_title_reject(

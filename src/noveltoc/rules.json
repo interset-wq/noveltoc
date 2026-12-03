@@ -1,0 +1,132 @@
+{
+  "version": 1,
+  "num_class": "0-9０-９零〇○一二三四五六七八九十百千万两壹贰叁肆伍陆柒捌玖拾佰仟萬億",
+  "rules": [
+    {
+      "id": "volume_tag",
+      "name": "[卷名]/[volume] 整理者前缀",
+      "enable": true,
+      "level": 1,
+      "kind": "volume",
+      "example": "[卷名] 第一卷 开端",
+      "regex": "(?i)^\\[(?:卷名|卷|volume)\\]\\s*(?P<title>.+)$"
+    },
+    {
+      "id": "volume",
+      "name": "第X卷/部/篇/集",
+      "enable": true,
+      "level": 1,
+      "kind": "volume",
+      "example": "第一卷 开端",
+      "regex": "^第\\s*(?P<num>{num})\\s*(?P<unit>[卷部篇集])(?:(?P<sep>\\s+|[:：、.．\\-—]+)\\s*(?P<title>.*))?$"
+    },
+    {
+      "id": "volume_plain",
+      "name": "卷X（第在前省略）",
+      "enable": true,
+      "level": 1,
+      "kind": "volume",
+      "example": "卷三 风起云涌",
+      "regex": "^卷\\s*(?P<num>{num})(?:(?P<sep>\\s+|[:：、.．\\-—]+)\\s*(?P<title>.*))?$"
+    },
+    {
+      "id": "volume_up",
+      "name": "上/中/下 卷·部·篇",
+      "enable": true,
+      "level": 1,
+      "kind": "volume",
+      "example": "上卷",
+      "regex": "^(?P<dir>[上中下])(?P<unit>[卷部篇])(?P<rest>.*)$"
+    },
+    {
+      "id": "bracket_volume",
+      "name": "【第X卷】方括号卷标记",
+      "enable": true,
+      "level": 1,
+      "kind": "volume",
+      "example": "【第一卷 会长线】",
+      "regex": "^【\\s*(?P<inner>第?\\s*(?P<num>{num}(?:[.．]\\d)?)\\s*[卷部篇集][^】]{0,20})】$"
+    },
+    {
+      "id": "volume_chapter",
+      "name": "第X卷#第Y章 爬虫拼接行",
+      "enable": true,
+      "level": 2,
+      "kind": "chapter",
+      "example": "第一卷#第一章 开端",
+      "regex": "^第\\s*(?P<vol>{num})\\s*[卷部篇集]\\s*[#＃]\\s*第\\s*(?P<num>{num})\\s*(?P<unit>[章节節回话話幕期])(?P<rest>.*)$"
+    },
+    {
+      "id": "chapter",
+      "name": "第X章/节/回/话/幕/期",
+      "enable": true,
+      "level": 2,
+      "kind": "chapter",
+      "example": "第一章 标题 / 第286节 标题",
+      "regex": "^第\\s*(?P<num>{num})\\s*(?P<unit>[章节節回话話幕期])(?P<rest>.*)$"
+    },
+    {
+      "id": "prefixed_chapter",
+      "name": "卷名前缀：第X章 标题",
+      "enable": true,
+      "level": 2,
+      "kind": "chapter",
+      "example": "理之“觉醒” : 第1章 …",
+      "regex": "^(?P<prefix>[^，。！？；]{1,30})[：:]\\s*第\\s*(?P<num>{num})\\s*(?P<unit>[章节節回话話幕期])(?P<rest>.*)$"
+    },
+    {
+      "id": "numeric",
+      "name": "阿拉伯数字编号标题",
+      "enable": true,
+      "level": 2,
+      "kind": "chapter",
+      "example": "1：标题 / 01 标题 / 1~标题",
+      "regex": "^(?P<num>[0-9０-９]{1,4})\\s*(?P<sep>[、.．:：~～]|\\s+)\\s*(?P<title>.*)$"
+    },
+    {
+      "id": "cn_list",
+      "name": "中文数字、列表标题",
+      "enable": true,
+      "level": 2,
+      "kind": "chapter",
+      "example": "一、标题",
+      "regex": "^(?P<num>[一二三四五六七八九十百千]{1,6})\\s*[、.．]\\s*(?P<title>.*)$"
+    },
+    {
+      "id": "special",
+      "name": "序章/楔子/番外/终章等特殊标签",
+      "enable": true,
+      "level": 2,
+      "kind": "special",
+      "example": "序章 风起 / 番外",
+      "regex": "^(?P<label>序章|序言|序幕|楔子|引子|引言|前言|尾声|终章|终篇|大结局|番外篇|番外|外传|后记|完本感言|上架感言|作者的话)(?P<rest>.*)$"
+    },
+    {
+      "id": "noisy_chapter",
+      "name": "被水印搅乱的章标题",
+      "enable": true,
+      "level": 2,
+      "kind": "chapter",
+      "example": "第二百三yi另（七）捌泗企是邬流十章 标题",
+      "regex": "^第?(?P<head>[^\\s]{1,28}(?:\\s[^\\s]{1,28}){0,2})(?P<unit>[章节節幕期])[\\s:：、.]+(?P<rest>\\S.{0,38})$"
+    },
+    {
+      "id": "chapter_no_unit",
+      "name": "第X 标题（丢失章单位）",
+      "enable": true,
+      "level": 2,
+      "kind": "chapter",
+      "example": "第286 爱丽和真理奈",
+      "regex": "^第\\s*(?P<num>{num})\\s+(?P<title>[^0-9０-９\\s][^\\s]{0,23})$"
+    },
+    {
+      "id": "buried_chapter",
+      "name": "卷号前缀后被水印挤到行中的章号",
+      "enable": true,
+      "level": 2,
+      "kind": "chapter",
+      "example": "第一卷 : 某某网 第九十一章 标题",
+      "regex": "第(?P<num>[0-9〇零一二三四五六七八九十百千万两]+)[章节節]"
+    }
+  ]
+}
