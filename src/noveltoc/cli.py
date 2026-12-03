@@ -9,6 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from . import __version__
+from .audit import audit_paths, format_report
 from .bench import normalize_title, score, simulate_edits
 from .corpus import (
     assemble_novel,
@@ -99,6 +100,33 @@ def cmd_apply(args: argparse.Namespace) -> int:
     print(f"wrote {output} | depth={book.depth} headings={len(headings)}")
     if args.json:
         print(json.dumps(book.to_dict(), ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_audit(args: argparse.Namespace) -> int:
+    reports = audit_paths([Path(p) for p in args.paths])
+    print(format_report(reports))
+    if args.json:
+        print(
+            json.dumps(
+                [
+                    {
+                        "file": str(r.path),
+                        "chapters": r.chapters,
+                        "volumes": r.volumes,
+                        "rejected": r.rejected,
+                        "low_confidence": r.low_confidence,
+                        "number_gaps": r.number_gaps,
+                        "duplicate_numbers": r.duplicate_numbers,
+                        "duplicate_titles": r.duplicate_titles,
+                        "issues": r.issues,
+                    }
+                    for r in reports
+                ],
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
     return 0
 
 
@@ -375,6 +403,11 @@ def build_parser() -> argparse.ArgumentParser:
     bench.add_argument("--json", action="store_true", help="also print the JSON report")
     bench.add_argument("--min-confidence", type=float, default=0.60)
     bench.set_defaults(func=cmd_bench, depth="auto", allow_unnumbered=False, include_meta=False, profile=None)
+
+    audit = sub.add_parser("audit", help="scan .toc.jsonl indexes for suspicious TOC structure")
+    audit.add_argument("paths", nargs="+", help="directories or .toc.jsonl files")
+    audit.add_argument("--json", action="store_true", help="also print the per-file JSON report")
+    audit.set_defaults(func=cmd_audit)
 
     return parser
 
