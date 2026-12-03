@@ -118,11 +118,11 @@ class DetectionTests(unittest.TestCase):
         self.assertFalse(any(heading.title == "第一卷" for heading in res.headings))
         self.assertGreater(sum(1 for heading in res.headings if heading.title == "第一章"), 5)
 
-    def test_no_heading_file_stays_single_section(self):
+    def test_no_heading_file_splits_at_separators(self):
         res = result("超级英雄")
         self.assertEqual(res.depth, 1)
-        self.assertEqual(len(res.headings), 1)
-        self.assertEqual(res.headings[0].line_no, 505)
+        # === 分割线分章：996 条分割线 → 996 章
+        self.assertGreater(len(res.headings), 900)
         self.assertFalse(any("====" in heading.title for heading in res.headings))
 
     def test_toc_listing_does_not_swallow_first_chapter(self):
