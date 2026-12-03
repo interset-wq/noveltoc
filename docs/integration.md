@@ -44,7 +44,11 @@ text = book.body(3)                       # 也接受 0-based 序号
 ```
 
 阅读器做分页/进度时，`body_start / body_end` 就是该章在全文中的字符偏移，
-可与 `line_no` 一起持久化。
+可与 `line_no` 一起持久化。`body()` 也直接接受章节树节点：
+
+```python
+text = book.body(book.tree.children[0])   # 卷/章节点同样可取正文
+```
 
 ## 导出
 

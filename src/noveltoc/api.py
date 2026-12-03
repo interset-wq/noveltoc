@@ -73,8 +73,12 @@ class BookResult:
             for node in _flatten(self._book.root)
         ]
 
-    def body(self, chapter: Chapter | int) -> str:
-        """Body text of a chapter (accepts a Chapter or a 0-based index)."""
+    def body(self, chapter: Chapter | TocNode | int) -> str:
+        """Body text of a chapter.
+
+        Accepts a :class:`Chapter`, a :class:`TocNode` from the chapter tree,
+        or a 0-based index into :attr:`chapters`.
+        """
         if isinstance(chapter, int):
             chapter = self.chapters[chapter]
         return self._text[chapter.body_start : chapter.body_end]
