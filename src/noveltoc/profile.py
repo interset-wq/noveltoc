@@ -31,15 +31,35 @@ class PatternRule:
 
 
 @dataclass(slots=True)
+class LabelRule:
+    """A heading style the user confirmed by hand: ``Day.1 标题`` → stem ``Day``."""
+
+    stem: str
+    level: int = 2
+
+    def to_dict(self) -> dict:
+        return {"stem": self.stem, "level": self.level}
+
+    @classmethod
+    def from_dict(cls, data: dict) -> LabelRule:
+        return cls(stem=str(data["stem"]), level=int(data.get("level", 2)))
+
+
+@dataclass(slots=True)
 class Profile:
     patterns: list[PatternRule] = field(default_factory=list)
+    labels: list[LabelRule] = field(default_factory=list)
     blacklist: list[str] = field(default_factory=list)
     title_len: tuple[int, int] | None = None
     volume_keywords: list[str] = field(default_factory=list)
 
+    def label_stems(self) -> dict[str, int]:
+        return {rule.stem.lower(): rule.level for rule in self.labels}
+
     def to_dict(self) -> dict:
         data: dict = {
             "patterns": [rule.to_dict() for rule in self.patterns],
+            "labels": [rule.to_dict() for rule in self.labels],
             "blacklist": list(self.blacklist),
             "volume_keywords": list(self.volume_keywords),
         }
@@ -63,6 +83,11 @@ class Profile:
                 )
                 for item in data.get("patterns", [])
                 if item.get("regex")
+            ],
+            labels=[
+                LabelRule.from_dict(item)
+                for item in data.get("labels", [])
+                if item.get("stem")
             ],
             blacklist=[str(item) for item in data.get("blacklist", [])],
             title_len=title_len,

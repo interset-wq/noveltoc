@@ -5,7 +5,11 @@
 ## 特性
 
 - 自动探测编码：UTF-8、GB18030、Big5、UTF-16。
-- 识别常见标题：`第X卷`、`第X章`、`第X节/回/话`、`番外`、`序章`、`终章`、Markdown 标题、数字标题、卷号 + 章号等。
+- 识别常见标题：`第X卷`、`第X章`、`第X节/回/话/幕/期`、`番外`、`序章`、`终章`、Markdown 标题、数字标题、卷号 + 章号等。
+- 兜底识别无编号体系：`【第一卷】`/`【第2.5卷 番外篇】` 形式的卷标记、`第286 标题`（丢了「章」字）、
+  以及整本按缩进排版的 txt 里顶格的短行标题（「早晨了」「变成女生了？！」）；`（2）` 这类续篇行会继承
+  上一条标题（「内衣风波（2）」）。
+- 作者自创的 `Day.1`/`Ep12`/`幕三` 样式靠统计确认（同前缀 ≥8 次、编号递增、空行分隔），也可由 profile 教会。
 - 支持一层或两层目录；`auto` 模式会在检测到多个卷时保留卷/章层级。
 - 生成可人工编辑的 JSONL 索引：删除行即排除，去掉行首 `# ` 即纳入候选，也可直接修改标题和层级。
 - 可从修正后的索引学习 profile，用于批量处理同格式作品。
@@ -59,6 +63,19 @@ noveltoc apply .\book.txt .\book.toc.jsonl -o .\book.toc.json
 noveltoc learn .\book.txt .\book.toc.jsonl -o .\book.profile.json
 noveltoc extract .\another.txt --profile .\book.profile.json
 ```
+
+作者自创标题样式（`Day.1`、`Ep12`、`幕三` 之类）不必改代码：`extract` 输出里的
+`custom_label` 行直接留在索引里，`learn` 会把同前缀样式固化成 profile 的
+`labels` 字段，下次遇到同款只要出现 3 次即成立。
+
+不确定该教什么时，先让工具自己报出来：
+
+```powershell
+noveltoc inspect .\book.txt --suggest
+```
+
+它列出"前缀 + 编号"反复出现却没被认出的形状（次数 + 样例），由人确认后再
+`extract` / `learn`。
 
 导出：
 

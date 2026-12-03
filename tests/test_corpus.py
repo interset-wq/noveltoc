@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import random
 import unittest
 
-from noveltoc.corpus import strip_gutenberg_license
+from noveltoc.corpus import chapter_stats, paragraph_fragments, sample_ads, strip_gutenberg_license
+from noveltoc.detect import DetectOptions, detect
+from noveltoc.reader import read_document
 
 
 class StripGutenbergLicenseTests(unittest.TestCase):
@@ -60,6 +63,86 @@ class StripGutenbergLicenseTests(unittest.TestCase):
         body, offset = strip_gutenberg_license(text)
         self.assertTrue(body.startswith("第一回"))
         self.assertEqual(offset, 6)
+
+
+class FragmentTests(unittest.TestCase):
+    def test_paragraphs_drop_headings(self):
+        text = (
+            "第一回 开篇\n"
+            "段落一的内容。\n"
+            "段落一的第二行。\n"
+            "\n"
+            "第二回 继续\n"
+            "段落二的内容。\n"
+            "\n"
+            "段落三的内容，前面没有标题。\n"
+        )
+        frags = paragraph_fragments(text)
+        joined = "".join(f["text"] for f in frags)
+        self.assertNotIn("第一回", joined)
+        self.assertNotIn("第二回", joined)
+        self.assertIn("段落一的内容。", joined)
+        self.assertIn("段落三的内容", joined)
+        # 段落粒度：三个段落 → 三个碎片
+        self.assertEqual(len(frags), 3)
+        self.assertEqual([f["no"] for f in frags], [0, 1, 2])
+
+    def test_detect_heading_lines_can_be_passed_explicitly(self):
+        text = "自创体系第一节\n段落内容。\n"
+        frags = paragraph_fragments(text, heading_lines={1})
+        self.assertEqual(len(frags), 1)
+        self.assertEqual(frags[0]["text"], "段落内容。\n")
+
+
+class ChapterStatsTests(unittest.TestCase):
+    def test_head_tail_middle(self):
+        import tempfile
+        from pathlib import Path
+
+        text = (
+            "第一章 开头\n" + "字" * 100 + "\n"
+            "第二章 中间\n" + "字" * 500 + "\n"
+            "第三章 结尾\n" + "字" * 200 + "\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "book.txt"
+            path.write_text(text, encoding="utf-8")
+            doc = read_document(path)
+            result = detect(doc, DetectOptions())
+            stats = chapter_stats(doc, result)
+        self.assertEqual(stats["chapters"], 3)
+        self.assertEqual(stats["head"], 100)
+        self.assertEqual(stats["tail"], 200)
+        self.assertEqual(stats["middle"]["count"], 1)
+        self.assertEqual(stats["middle"]["mean"], 500)
+        # 段落长度统计（head/tail 采样）
+        para = stats["paragraph"]
+        self.assertGreater(para["count"], 0)
+        self.assertLessEqual(para["max"], para["min"] + 10_000)
+        self.assertGreater(para["mean"], 0)
+
+
+class AdTests(unittest.TestCase):
+    def test_sample_ads_reproducible_and_formatted(self):
+        ads1 = sample_ads(random.Random(9), 5)
+        ads2 = sample_ads(random.Random(9), 5)
+        self.assertEqual(ads1, ads2)
+        self.assertEqual(len(ads1), 5)
+        for ad in ads1:
+            self.assertTrue(any(k in ad for k in ("【", "http", "整理", "完本", "访问")))
+
+    def test_wrapped_paragraphs_unwrapped(self):
+        text = (
+            "第一回 开篇\n"
+            "硬换行段落的第一行，\n"
+            "硬换行段落的第二行。\n"
+            "\n"
+            "第二段独占一行。\n"
+        )
+        frags = paragraph_fragments(text)
+        self.assertEqual(len(frags), 2)
+        self.assertEqual(frags[0]["text"], "硬换行段落的第一行，硬换行段落的第二行。\n")
+        self.assertEqual(frags[1]["text"], "第二段独占一行。\n")
 
 
 if __name__ == "__main__":

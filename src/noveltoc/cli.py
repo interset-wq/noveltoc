@@ -5,10 +5,12 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 from . import __version__
-from .detect import DetectionResult, DetectOptions, detect
+from .corpus import chapter_stats, load_fragments, paragraph_fragments, save_fragments
+from .detect import DetectionResult, DetectOptions, detect, suggest_labels
 from .export import export_epub, export_html, export_markdown
 from .indexfile import apply_index, learn_profile, load_index, write_index
 from .model import Book
@@ -30,6 +32,7 @@ def _detect_options(args: argparse.Namespace, include_depth: bool = True) -> Det
         include_meta=getattr(args, "include_meta", False),
         profile=profile,
         depth=_depth_value(args.depth) if include_depth else "auto",
+        wide=getattr(args, "wide", False),
     )
 
 
@@ -43,18 +46,32 @@ def cmd_extract(args: argparse.Namespace) -> int:
     document = read_document(args.book)
     options = _detect_options(args)
     result = detect(document, options)
+    wide = args.wide
+    if wide is None:
+        # 检测几乎一无所获时，多半是无编号体系的书：与其猜，不如把
+        # 所有可能的标题都交给用户删
+        wide = len(result.headings) < 8 and len(document.lines) >= 2000
+        if wide:
+            options = replace(options, wide=True)
+            result = detect(document, options)
     output = Path(args.output) if args.output else document.path.with_suffix(".toc.jsonl")
     write_index(
         document,
         result,
         output,
         include_rejected=not args.no_rejected,
+        wide=wide,
     )
     book = _book_from_detection(document, result)
     print(
         f"wrote {output} | depth={result.depth} volumes={book.to_dict()['volumes']} "
         f"chapters={book.to_dict()['chapters']} encoding={document.encoding}"
     )
+    if wide:
+        total = sum(1 for h in result.headings) + sum(
+            1 for c in result.candidates if c.score > 0 and c.line_no not in {h.line_no for h in result.headings}
+        )
+        print(f"wide: {total} candidate lines — delete the ones that are not titles, then apply")
     if args.json:
         print(json.dumps(book.to_dict(), ensure_ascii=False, indent=2))
     return 0
@@ -86,7 +103,7 @@ def cmd_learn(args: argparse.Namespace) -> int:
     output = Path(args.output) if args.output else document.path.with_suffix(".profile.json")
     save_profile(profile, output)
     print(
-        f"wrote {output} | patterns={len(profile.patterns)} "
+        f"wrote {output} | patterns={len(profile.patterns)} labels={len(profile.labels)} "
         f"blacklist={len(profile.blacklist)} title_len={profile.title_len}"
     )
     return 0
@@ -134,6 +151,15 @@ def cmd_inspect(args: argparse.Namespace) -> int:
             f"{heading.kind:<8} {heading.title}"
         )
     print(f"total headings: {len(result.headings)}")
+    if args.suggest:
+        print("-- unrecognised repeated shapes (teach these via learn) --")
+        for stem, count, sample in suggest_labels(document, result.candidates):
+            print(f"{count:>5}x  {stem!r:12} {sample}")
+        if not result.headings or len(result.headings) < len(document.lines) / 2000:
+            print(
+                "hint: headings look sparse; try --allow-unnumbered, "
+                "or extract/learn a corrected index"
+            )
     if args.rejected:
         print("-- rejected candidates --")
         shown = 0
@@ -155,6 +181,29 @@ def _add_detect_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--min-confidence", type=float, default=0.60)
 
 
+def cmd_fragment(args: argparse.Namespace) -> int:
+    base_dir = Path(args.base)
+    out_dir = Path(args.output)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for path in sorted(base_dir.glob("*.txt")):
+        document = read_document(path)
+        result = detect(document, DetectOptions(min_confidence=0.60))
+        heading_lines = {h.line_no for h in result.headings}
+        frags = paragraph_fragments(document.text, heading_lines)
+        out = out_dir / (path.stem + ".jsonl")
+        save_fragments(frags, out)
+        print(f"{path.name}: {len(frags)} fragments -> {out}")
+    return 0
+
+
+def cmd_chapterstats(args: argparse.Namespace) -> int:
+    document = read_document(args.book)
+    result = detect(document, DetectOptions(min_confidence=args.min_confidence))
+    stats = chapter_stats(document, result)
+    print(json.dumps({"book": document.title, **stats}, ensure_ascii=False, indent=2))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="noveltoc",
@@ -169,6 +218,12 @@ def build_parser() -> argparse.ArgumentParser:
     extract.add_argument("--no-rejected", action="store_true", help="omit commented candidates")
     extract.add_argument("--json", action="store_true", help="also print the TOC JSON")
     _add_detect_arguments(extract)
+    extract.add_argument(
+        "--wide",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="index every candidate as a live entry; auto when detection finds nothing",
+    )
     extract.set_defaults(func=cmd_extract)
 
     apply = sub.add_parser("apply", help="apply a human-corrected index and write TOC JSON")
@@ -198,8 +253,25 @@ def build_parser() -> argparse.ArgumentParser:
     inspect.add_argument("book")
     inspect.add_argument("--limit", type=int, default=50)
     inspect.add_argument("--rejected", action="store_true")
+    inspect.add_argument("--suggest", action="store_true", help="list repeated 'prefix + number' shapes that were not recognised")
+    inspect.add_argument(
+        "--wide",
+        action="store_true",
+        help="also list weak candidates as headings, for previewing a wide index",
+    )
+    inspect.set_defaults(func=cmd_inspect)
     _add_detect_arguments(inspect)
     inspect.set_defaults(func=cmd_inspect)
+
+    fragment = sub.add_parser("fragment", help="split corpus/base books into paragraph fragment pools")
+    fragment.add_argument("--base", default="corpus/base")
+    fragment.add_argument("-o", "--output", default="corpus/fragments")
+    fragment.set_defaults(func=cmd_fragment)
+
+    stats = sub.add_parser("chapterstats", help="chapter/paragraph size stats of a real novel")
+    stats.add_argument("book")
+    stats.add_argument("--min-confidence", type=float, default=0.60)
+    stats.set_defaults(func=cmd_chapterstats, depth="auto", allow_unnumbered=False, include_meta=False, profile=None)
 
     return parser
 

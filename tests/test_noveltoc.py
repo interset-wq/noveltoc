@@ -6,11 +6,11 @@ import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
-from noveltoc.detect import DetectOptions, detect
+from noveltoc.detect import DetectOptions, detect, suggest_labels
 from noveltoc.export import export_epub, export_html, export_markdown
-from noveltoc.indexfile import apply_index, learn_profile, load_index, write_index
+from noveltoc.indexfile import IndexEntry, apply_index, learn_profile, load_index, write_index
 from noveltoc.model import Book
-from noveltoc.profile import load_profile, save_profile
+from noveltoc.profile import LabelRule, Profile, load_profile, save_profile
 from noveltoc.reader import read_document
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -212,6 +212,329 @@ class DetectionTests(unittest.TestCase):
             )
         )
         self.assertEqual([h.title for h in res.headings], ["第一章 起点", "第二章 继续"])
+
+    def test_inline_ordered_list_inside_prose_is_not_headings(self):
+        res = detect_text(
+            "\n".join(
+                [
+                    "第一章 起点",
+                    "",
+                    "正文" * 20,
+                    "",
+                    "请自以下六个生活技能中挑选其中之一：",
+                    "1.初级宠物调教",
+                    "2.初级草药学",
+                    "3.初级武器锻造",
+                    "“……”",
+                    "我看了看第五个栏位，莞尔一笑。",
+                    "",
+                    "第二章 继续",
+                    "",
+                    "正文" * 20,
+                    "",
+                ]
+            )
+        )
+        self.assertEqual([h.title for h in res.headings], ["第一章 起点", "第二章 继续"])
+
+    def test_speaker_suffix_in_chapter_title(self):
+        res = detect_text(
+            "\n".join(
+                [
+                    "1. 失业人士(哑巴)",
+                    "",
+                    "正文" * 20,
+                    "",
+                    "2. 父亲、牧人。（小蓝）",
+                    "",
+                    "正文" * 20,
+                    "",
+                    "3. 回信（小蓝）",
+                    "",
+                    "正文" * 20,
+                    "",
+                ]
+            )
+        )
+        self.assertEqual(
+            [h.title for h in res.headings],
+            ["1. 失业人士(哑巴)", "2. 父亲、牧人。（小蓝）", "3. 回信（小蓝）"],
+        )
+
+    def test_chapter_title_ending_with_full_stop(self):
+        res = detect_text(
+            "\n".join(
+                [
+                    "第一章 起点",
+                    "正文" * 20,
+                    "第37章：又一次昏迷。",
+                    "正文" * 20,
+                    "第38章：受不了了，和秦黛爆了。",
+                    "正文" * 20,
+                    "第39章：收尾",
+                    "正文" * 20,
+                ]
+            )
+        )
+        self.assertEqual(
+            [h.title for h in res.headings],
+            ["第一章 起点", "第37章：又一次昏迷。", "第38章：受不了了，和秦黛爆了。", "第39章：收尾"],
+        )
+
+    def test_volume_prefixed_announcements_are_not_volumes(self):
+        res = detect_text(
+            "\n".join(
+                [
+                    "第一卷 : 第一章 起点",
+                    "正文" * 20,
+                    "第一卷 : 第二章 继续",
+                    "正文" * 20,
+                    "第一卷 : 【悬赏】开个无上限悬赏~",
+                    "正文" * 20,
+                    "第一卷 : 第三章 收尾",
+                    "正文" * 20,
+                ]
+            )
+        )
+        self.assertEqual(
+            [h.title for h in res.headings], ["第一章 起点", "第二章 继续", "第三章 收尾"]
+        )
+
+    def test_author_invented_day_style(self):
+        parts = ["画师哥哥的变身日常 作者：稚骨ぃ", ""]
+        for number in range(1, 11):
+            parts += [f"Day.{number} 第{number}天的故事", "", "正文" * 20, ""]
+        res = detect_text("\n".join(parts))
+        self.assertEqual(
+            [h.title for h in res.headings], [f"Day.{n} 第{n}天的故事" for n in range(1, 11)]
+        )
+
+    def test_punctuated_label_titles_are_kept(self):
+        titles = ["Day.1 进化！萝莉！", "Day.2 女孩子！？", "Day.3 夏日祭，end。", "Day.4 无"]
+        titles += [f"Day.{n} 第{n}天" for n in range(5, 12)]
+        parts = ["书名", ""]
+        for title in titles:
+            parts += [title, "", "正文" * 20, ""]
+        res = detect_text("\n".join(parts))
+        self.assertEqual([h.title for h in res.headings], titles)
+
+    def test_learned_label_family_needs_only_three_lines(self):
+        profile = Profile(labels=[LabelRule(stem="节拍")])
+        res = detect_text(
+            "\n".join(
+                [
+                    "节拍11 前奏",
+                    "",
+                    "正文" * 20,
+                    "",
+                    "节拍12 变奏",
+                    "",
+                    "正文" * 20,
+                    "",
+                    "节拍13 尾声",
+                    "",
+                    "正文" * 20,
+                ]
+            ),
+            profile=profile,
+        )
+        self.assertEqual(
+            [h.title for h in res.headings], ["节拍11 前奏", "节拍12 变奏", "节拍13 尾声"]
+        )
+
+    def test_profile_learns_author_labels_from_index(self):
+        lines = ["书名 作者：某人", ""]
+        entries_source: list[tuple[int, str]] = []
+        for number in range(1, 6):
+            title = f"节拍{number} 第{number}拍"
+            entries_source.append((len(lines) + 1, title))
+            lines += [title, "", "正文" * 20, ""]
+        with tempfile.TemporaryDirectory(dir=TEMP) as tmp:
+            path = Path(tmp) / "a.txt"
+            path.write_text("\n".join(lines), encoding="utf-8")
+            doc = read_document(path)
+            res = detect(doc)
+            self.assertEqual([h.title for h in res.headings], [])
+            entries = [IndexEntry(line_no=line, title=title) for line, title in entries_source]
+            profile = learn_profile(doc, entries, res)
+            self.assertIn("节拍", {rule.stem for rule in profile.labels})
+            saved = save_profile(profile, Path(tmp) / "p.json")
+            loaded = load_profile(saved)
+            res2 = detect_text(
+                "\n".join(
+                    [
+                        "节拍7 骤雨",
+                        "",
+                        "正文" * 20,
+                        "",
+                        "节拍8 晴空",
+                        "",
+                        "正文" * 20,
+                        "",
+                        "节拍9 收束",
+                        "",
+                        "正文" * 20,
+                    ]
+                ),
+                profile=loaded,
+            )
+        self.assertEqual([h.title for h in res2.headings], ["节拍7 骤雨", "节拍8 晴空", "节拍9 收束"])
+
+    def test_suggest_labels_points_at_unrecognised_family(self):
+        parts = ["书名", ""]
+        for number in range(1, 4):
+            parts += [f"节拍{number} 第{number}拍", "", "正文" * 20, ""]
+        with tempfile.TemporaryDirectory(dir=TEMP) as tmp:
+            path = Path(tmp) / "b.txt"
+            path.write_text("\n".join(parts), encoding="utf-8")
+            doc = read_document(path)
+        res = detect(doc)
+        self.assertEqual(res.headings, [])
+        hints = suggest_labels(doc, res.candidates, minimum=3)
+        self.assertEqual(hints[0][0], "节拍")
+        self.assertEqual(hints[0][1], 3)
+
+
+    def test_bracket_volume_markers(self):
+        res = detect_text(
+            "\n".join(
+                [
+                    "【第一卷】",
+                    "",
+                    "序章",
+                    "",
+                    "正文" * 20,
+                    "",
+                    "【第2.5卷 番外篇】",
+                    "",
+                    "后日谈",
+                    "",
+                    "正文" * 20,
+                ]
+            )
+        )
+        self.assertEqual([h.title for h in res.headings if h.level == 1], ["第一卷", "第2.5卷 番外篇"])
+
+    def _indented_book(self, blank_before: bool) -> str:
+        parts = ["书名 作者：某人", "", "\u3000简介" * 3, ""]
+        for number in range(1, 9):
+            if blank_before:
+                parts.append("")
+            parts.append(f"第{number}个早晨")
+            for _ in range(28):
+                parts.append("\u3000" + "正文" * 20)
+        if blank_before:
+            parts.append("")
+        for _ in range(28):
+            parts.append("\u3000" + "正文" * 20)
+        return "\n".join(parts)
+
+    def test_unnumbered_titles_by_indentation(self):
+        res = detect_text(self._indented_book(blank_before=True))
+        self.assertEqual(
+            [h.title for h in res.headings], [f"第{n}个早晨" for n in range(1, 9)]
+        )
+
+    def test_indentation_needs_blank_separation(self):
+        res = detect_text(self._indented_book(blank_before=False))
+        self.assertEqual(res.headings, [])
+
+    def test_part_lines_inherit_parent_title(self):
+        parts = ["书名", ""]
+        parts += ["\u3000" + "正文" * 20 for _ in range(20)]
+        parts += ["", "内衣风波（1）"]
+        parts += ["\u3000" + "正文" * 20 for _ in range(20)]
+        parts += ["", "（2）"]
+        parts += ["\u3000" + "正文" * 20 for _ in range(20)]
+        parts += ["", "（3）"]
+        parts += ["\u3000" + "正文" * 20 for _ in range(60)]
+        for number in range(2, 8):
+            parts += ["", f"第{number}个回合"]
+            parts += ["\u3000" + "正文" * 20 for _ in range(20)]
+        res = detect_text("\n".join(parts))
+        titles = [h.title for h in res.headings]
+        self.assertIn("内衣风波（1）", titles)
+        self.assertIn("内衣风波（2）", titles)
+        self.assertIn("内衣风波（3）", titles)
+
+    def test_chapter_number_without_unit_promoted_by_sequence(self):
+        parts = ["书名", ""]
+        for number in range(1, 6):
+            parts += [f"第{number} 回合{number}", "", "正文" * 20, ""]
+        res = detect_text("\n".join(parts))
+        self.assertEqual(
+            [h.title for h in res.headings], [f"第{n} 回合{n}" for n in range(1, 6)]
+        )
+
+    def test_junk_prefix_before_chapter_number(self):
+        res = detect_text(
+            "\n".join(
+                [
+                    "第一章 起点",
+                    "?·第二章 继续",
+                    "正文" * 20,
+                    "🍎 第三章 收尾",
+                    "正文" * 20,
+                ]
+            )
+        )
+        self.assertEqual([h.title for h in res.headings], ["第一章 起点", "第二章 继续", "第三章 收尾"])
+
+    def test_noisy_chapter_number_repaired_from_neighbours(self):
+        res = detect_text(
+            "\n".join(
+                [
+                    "第一章 起点",
+                    "",
+                    "正文" * 20,
+                    "",
+                    "第二章 继续",
+                    "",
+                    "正文" * 20,
+                    "",
+                    "第三qi章 收尾",
+                    "",
+                    "正文" * 20,
+                    "",
+                    "第四章 结尾",
+                    "",
+                    "正文" * 20,
+                    "",
+                ]
+            )
+        )
+        self.assertEqual(
+            [h.title for h in res.headings],
+            ["第一章 起点", "第二章 继续", "第三章 收尾", "第四章 结尾"],
+        )
+
+    def test_web_tag_and_qi_numbering(self):
+        res = detect_text(
+            "\n".join(
+                [
+                    "[VOLUME] 第一卷 序篇章 开端",
+                    "",
+                    "[WEB] 第一期 双体同心",
+                    "",
+                    "正文" * 20,
+                    "",
+                    "[WEB] 【会长选举篇】 第二期 三急",
+                    "",
+                    "正文" * 20,
+                    "",
+                    "[WEB] 第三期 英雄救美",
+                    "",
+                    "正文" * 20,
+                    "",
+                    "[IMAGE] 001.jpg",
+                    "",
+                ]
+            )
+        )
+        self.assertEqual(
+            [h.title for h in res.headings],
+            ["第一卷 序篇章 开端", "第一期 双体同心", "第二期 三急", "第三期 英雄救美"],
+        )
 
     def test_chapter_title_with_trailing_ellipsis(self):
         res = detect_text(

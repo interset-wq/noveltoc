@@ -8,9 +8,9 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
-from .detect import Candidate, DetectionResult, _normalize_depth
+from .detect import Candidate, DetectionResult, _label_parts, _normalize_depth
 from .model import Heading
-from .profile import PatternRule, Profile
+from .profile import LabelRule, PatternRule, Profile
 from .reader import Document
 
 
@@ -77,12 +77,29 @@ def write_index(
     path: str | Path,
     include_rejected: bool = True,
     max_rejected: int = 2000,
+    wide: bool = False,
 ) -> Path:
+    """Write an editable JSONL index.
+
+    ``wide`` writes *every* surviving candidate as a live entry (no ``#``), so a
+    book the detector cannot decide on becomes a checklist: delete the lines
+    that are not titles and apply.  Recall first, precision by hand.
+    """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     accepted = {heading.line_no: heading for heading in result.headings}
+    if wide:
+        pool = [
+            candidate
+            for candidate in result.candidates
+            if candidate.line_no not in accepted and candidate.score > 0
+        ]
+        pool.sort(key=lambda item: item.line_no)
+        pool = pool[:max_rejected]
+    else:
+        pool = []
     rejected: list[Candidate] = []
-    if include_rejected:
+    if include_rejected and not wide:
         rejected = [
             candidate
             for candidate in result.candidates
@@ -101,6 +118,11 @@ def write_index(
         "#       可直接修改 title / level；新增行只需提供 line（和可选的 title、level）。",
         "# 示例：{\"line\": 123, \"level\": 2, \"title\": \"自定义章节名\"}",
     ]
+    if wide:
+        lines.append(
+            f"# 宽候选模式：{len(pool) + len(result.headings)} 条候选都视为标题，"
+            "删掉不是标题的行后再 apply"
+        )
     for heading in result.headings:
         entry = IndexEntry(
             line_no=heading.line_no,
@@ -109,6 +131,17 @@ def write_index(
             confidence=heading.confidence,
             kind=heading.kind,
             reason=heading.reason,
+            source="auto",
+        )
+        lines.append(json.dumps(entry.to_dict(), ensure_ascii=False))
+    for candidate in pool:
+        entry = IndexEntry(
+            line_no=candidate.line_no,
+            title=candidate.title,
+            level=2 if candidate.level == 2 else candidate.level,
+            confidence=max(candidate.score, 0.5),
+            kind="chapter",
+            reason="candidate",
             source="auto",
         )
         lines.append(json.dumps(entry.to_dict(), ensure_ascii=False))
@@ -249,8 +282,31 @@ def learn_profile(
                 blacklist.append(heading.title)
     blacklist = list(dict.fromkeys(blacklist))[:500]
 
+    # 作者自创的编号样式（Day.1 / Ep12 / 幕三）：只要同一前缀出现 ≥3 次就固化成
+    # label 规则，下次 detect 时这些家族只需 3 次命中即可成立。
+    label_counts: Counter[str] = Counter()
+    label_levels: dict[str, int] = {}
+    label_stems: dict[str, str] = {}
+    for entry in accepted:
+        if not entry.title or _is_builtin_title(entry.title):
+            continue
+        parts = _label_parts(entry.title)
+        if parts is None:
+            continue
+        stem, _number, _rest = parts
+        key = stem.lower()
+        label_counts[key] += 1
+        label_levels.setdefault(key, entry.level)
+        label_stems.setdefault(key, stem)
+    labels = [
+        LabelRule(stem=label_stems[key], level=label_levels[key])
+        for key, count in label_counts.items()
+        if count >= 3 and 1 <= len(key) <= 12
+    ]
+
     return Profile(
         patterns=patterns,
+        labels=labels,
         blacklist=blacklist,
         title_len=title_len,
         volume_keywords=[word for word, _ in volume_words.most_common()],
